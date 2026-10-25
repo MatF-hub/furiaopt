@@ -23,6 +23,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+
 # =====================================================
 # Dependencies
 # =====================================================
@@ -66,6 +68,19 @@ target_compile_options(furiaopt
         -Wall
         -Wextra
         -Wpedantic
+)
+
+# =====================================================
+# Installation (for the .deb)
+# =====================================================
+
+install(TARGETS furiaopt
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+)
+
+install(DIRECTORY include/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/furiaopt
+    FILES_MATCHING PATTERN "*.hpp"
 )
 
 # =====================================================
@@ -123,3 +138,17 @@ if(FURIAOPTIMIZER_BUILD_TESTS)
     catch_discover_tests(furiaopt_tests)
 
 endif()
+
+# =====================================================
+# Packaging (cpack -G DEB)
+# =====================================================
+
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGE_NAME "furiaopt")
+set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
+set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Matteo Furia <matteo_furia@yahoo.it>")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libeigen3-dev, libspdlog-dev, nlohmann-json3-dev")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+
+include(CPack)

@@ -1,0 +1,49 @@
+name: Build .deb package
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake dpkg-dev \
+            libeigen3-dev libspdlog-dev nlohmann-json3-dev catch2
+
+      - name: Configure, build and test
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON -DFURIAOPTIMIZER_BUILD_EXAMPLES=OFF \
+            -DFURIAOPTIMIZER_BUILD_TESTS=ON
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+      - name: Create .deb
+        working-directory: build
+        run: cpack -G DEB
+
+      - name: Check the .deb installs
+        run: sudo dpkg -i build/furiaopt_*.deb
+
+      - name: Upload .deb as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: furiaopt-deb
+          path: build/furiaopt_*.deb
+
+      - name: Attach .deb to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/furiaopt_*.deb
