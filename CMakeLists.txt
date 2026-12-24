@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(
     FuriaOptimizer
-    VERSION 0.1.0
+    VERSION 1.1.0
     DESCRIPTION "C++ nonlinear constrained optimization library"
     LANGUAGES CXX
 )
