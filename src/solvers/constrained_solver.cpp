@@ -44,7 +44,10 @@ ConstrainedSolver::ConstrainedSolver(const ConstrainedSolverOptions& options, co
     cost_func_ = [&problem](const Eigen::VectorXd& x) -> double { return problem.cost_func(x); };
     gradient_func_ = [&problem](const Eigen::VectorXd& x) -> Eigen::VectorXd { return compute_gradient(problem, x); };
 
-    // Initialize the approximate Hessian strategy based on the selected method
+    // Initialize the approximate Hessian strategy: for NLP problems the SQP subproblem is always built with BFGS
+    if (options_.get().direction_method != DirectionMethod::BFGS) {
+        throw std::invalid_argument("Unsupported direction method for constrained NLPProblem: use BFGS");
+    }
     auto strategy = std::make_shared<BFGSHessianApproximation>(problem);
     get_approximate_hessian_func_ = [strategy](const Eigen::VectorXd& grad_lagrangian, const Eigen::VectorXd& x) mutable {
         return strategy->getApproximateHessian(grad_lagrangian, x);
@@ -102,6 +105,9 @@ ConstrainedSolver::ConstrainedSolver(const ConstrainedSolverOptions& options, co
     };
 
     // Initialize the approximate Hessian strategy for least squares problems, which is always Gauss-Newton
+    if (options_.get().direction_method != DirectionMethod::GaussNewton) {
+        throw std::invalid_argument("Unsupported direction method for constrained LSProblem: use GaussNewton (Levenberg-Marquardt is only available in UnconstrainedSolver)");
+    }
     auto strategy = std::make_shared<GaussNewtonHessianApproximation>(problem);
     get_approximate_hessian_func_ = [strategy](const Eigen::VectorXd&, const Eigen::VectorXd& x) mutable {
         return strategy->getApproximateHessian(x);

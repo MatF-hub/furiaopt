@@ -295,6 +295,111 @@ TEST_CASE("Gauss-Newton Hessian equals 2 * J^T J + sigma * I", "[direction][gaus
     REQUIRE(H.isApprox(expected, 1e-12));
 }
 
+TEST_CASE("Levenberg-Marquardt Hessian equals 2 * J^T J + 2 * lambda * diag(J^T J)", "[direction][levenberg_marquardt]")
+{
+    LSProblem p;
+    p.x0 = VectorXd::Zero(2);
+
+    MatrixXd J(3, 2);
+    J << 1.0, 0.0,
+         1.0, 1.0,
+         0.0, 2.0;
+
+    p.residual_func = [](const VectorXd&) -> VectorXd {
+        return VectorXd::Zero(3);
+    };
+
+    p.gradient_residual_func = [J](const VectorXd&) -> MatrixXd {
+        return J.transpose();
+    };
+
+    LevenbergMarquardtHessianApproximation approx(p);
+    MatrixXd H = approx.getApproximateHessian(VectorXd::Zero(2));
+
+    const double lambda = 1e-3; // initial damping parameter
+    MatrixXd JtJ = J.transpose() * J;
+    MatrixXd expected = 2.0 * JtJ;
+    expected.diagonal() += 2.0 * lambda * JtJ.diagonal();
+    REQUIRE(H.isApprox(expected, 1e-12));
+}
+
+TEST_CASE("Levenberg-Marquardt Hessian scaling is floored when a column of J is zero", "[direction][levenberg_marquardt]")
+{
+    LSProblem p;
+    p.x0 = VectorXd::Zero(2);
+
+    // The second variable does not affect any residual: diag(J^T J) = [2, 0]
+    MatrixXd J(2, 2);
+    J << 1.0, 0.0,
+         1.0, 0.0;
+
+    p.residual_func = [](const VectorXd&) -> VectorXd {
+        return VectorXd::Zero(2);
+    };
+
+    p.gradient_residual_func = [J](const VectorXd&) -> MatrixXd {
+        return J.transpose();
+    };
+
+    LevenbergMarquardtHessianApproximation approx(p);
+    MatrixXd H = approx.getApproximateHessian(VectorXd::Zero(2));
+
+    // Without the floor H(1,1) would be exactly 0 and the Hessian singular, with it H(1,1) = 2 * lambda * 1e-12
+    REQUIRE(H(0, 0) == Catch::Approx(2.0 * 2.0 * (1.0 + 1e-3)));
+    REQUIRE(H(1, 1) == Catch::Approx(2.0 * 1e-3 * 1e-12).epsilon(1e-6));
+    Eigen::LLT<MatrixXd> llt(H);
+    REQUIRE(llt.info() == Eigen::Success);
+}
+
+TEST_CASE("Levenberg-Marquardt updateDamping follows Nielsen's update", "[direction][levenberg_marquardt]")
+{
+    LSProblem p;
+    p.x0 = VectorXd::Zero(2);
+    const double lambda0 = 1e-3; // initial damping parameter
+
+    SECTION("rho = 1: step accepted and lambda divided by 3") {
+        LevenbergMarquardtHessianApproximation approx(p);
+        REQUIRE(approx.updateDamping(1.0));
+        REQUIRE(approx.lambda() == Catch::Approx(lambda0 / 3.0));
+    }
+    SECTION("rho = 0.5: step accepted and lambda unchanged") {
+        LevenbergMarquardtHessianApproximation approx(p);
+        REQUIRE(approx.updateDamping(0.5));
+        REQUIRE(approx.lambda() == Catch::Approx(lambda0));
+    }
+    SECTION("small positive rho: step accepted but lambda increases") {
+        LevenbergMarquardtHessianApproximation approx(p);
+        REQUIRE(approx.updateDamping(0.1));
+        REQUIRE(approx.lambda() == Catch::Approx(lambda0 * (1.0 - std::pow(2.0 * 0.1 - 1.0, 3))));
+        REQUIRE(approx.lambda() > lambda0);
+    }
+    SECTION("rho <= 0: step rejected and the growth factor doubles at each consecutive rejection") {
+        LevenbergMarquardtHessianApproximation approx(p);
+        REQUIRE_FALSE(approx.updateDamping(0.0));
+        REQUIRE(approx.lambda() == Catch::Approx(lambda0 * 2.0));
+        REQUIRE_FALSE(approx.updateDamping(-1.0));
+        REQUIRE(approx.lambda() == Catch::Approx(lambda0 * 2.0 * 4.0));
+    }
+    SECTION("an accepted step resets the growth factor") {
+        LevenbergMarquardtHessianApproximation approx(p);
+        REQUIRE_FALSE(approx.updateDamping(-1.0));  // lambda * 2, growth factor becomes 4
+        REQUIRE_FALSE(approx.updateDamping(-1.0));  // lambda * 4, growth factor becomes 8
+        const double lambda_before = approx.lambda();
+        REQUIRE(approx.updateDamping(1.0));          // lambda / 3, growth factor reset to 2
+        REQUIRE(approx.lambda() == Catch::Approx(lambda_before / 3.0));
+        REQUIRE_FALSE(approx.updateDamping(-1.0));
+        REQUIRE(approx.lambda() == Catch::Approx(lambda_before / 3.0 * 2.0));
+    }
+    SECTION("repeated rejections never overflow lambda") {
+        LevenbergMarquardtHessianApproximation approx(p);
+        for (int i = 0; i < 200; ++i) {
+            approx.updateDamping(-1.0);
+        }
+        REQUIRE(std::isfinite(approx.lambda()));
+        REQUIRE(approx.lambda() <= 1e16);
+    }
+}
+
 TEST_CASE("ExactNewton direction without Hessian function throws invalid_argument", "[guards]") {
     UnconstrainedSolverOptions opts = nlp_opts(DirectionMethod::ExactNewton);
     
@@ -679,6 +784,25 @@ TEST_CASE("Trust Region throws not implemented", "[trust_region]") {
     REQUIRE_THROWS_AS(compute_step_length(GlobalizationMethod::TrustRegion, f, (2*x).dot(d), x, d), std::runtime_error);
 }
 
+TEST_CASE("None: always returns the full step", "[globalization_none]") {
+    CostFunc f = [](const VectorXd& x) -> double { return x.squaredNorm(); };
+    VectorXd x(1); x << 1.0;
+
+    SECTION("descent direction") {
+        VectorXd d(1); d << -1.0;
+        REQUIRE(compute_step_length(GlobalizationMethod::None, f, (2*x).dot(d), x, d) == 1.0);
+    }
+    SECTION("non-descent direction is not checked, unlike LineSearch") {
+        VectorXd d(1); d << +1.0;             // ascent
+        REQUIRE(compute_step_length(GlobalizationMethod::None, f, (2*x).dot(d), x, d) == 1.0);
+    }
+    SECTION("a step that would increase the cost is not shortened") {
+        VectorXd d(1); d << -10.0;            // overshoots the minimum, f(x + d) > f(x)
+        REQUIRE(f(x + d) > f(x));
+        REQUIRE(compute_step_length(GlobalizationMethod::None, f, (2*x).dot(d), x, d) == 1.0);
+    }
+}
+
 TEST_CASE("Merit Function: L1 merit function decreases along search direction", "[linesearch][merit]") {
     CostFunc f = [](const VectorXd& x) -> double { return x[0] * x[0] + x[1] * x[1]; };
     EqualityConstraintFunc c_eq = [](const VectorXd& x) -> VectorXd { VectorXd c(1); c[0] = x[0] + x[1] - 2.0; return c; };
@@ -936,7 +1060,7 @@ TEST_CASE("Gauss-Newton converges on an overdetermined nonlinear least-squares p
         return JT;
     };
 
-    auto o = nlp_opts(DirectionMethod::GradientDescent, 100); //Gradient descent is correct as the problem will be seen as an NLP
+    auto o = nlp_opts(DirectionMethod::GaussNewton, 100); // LSProblem requires an explicit least-squares direction method (GaussNewton or LevenbergMarquardt)
     UnconstrainedSolver s(o, p);
     Result r;
     REQUIRE_NOTHROW(r = s.solve());
@@ -951,6 +1075,175 @@ TEST_CASE("Gauss-Newton converges on an overdetermined nonlinear least-squares p
     //Unconstrained so no lamba and mhu should return
     REQUIRE(r.lambda.size() == 0);
     REQUIRE(r.mhu.size() == 0);
+}
+
+TEST_CASE("Levenberg-Marquardt with line search converges on an overdetermined nonlinear least-squares problem (m != n)",
+          "[solver][levenberg_marquardt][regression]")
+{
+    // Solve min 0.5 * ||F(x)||^2
+    //
+    // Residual:
+    //
+    //   F(x) =
+    //   [ x0 - 1        ]
+    //   [ x1 - 2        ]
+    //   [ x0 + x1 - 3   ]
+    //
+    // There are m = 3 residuals and n = 2 variables.
+    //
+    // The minimum is exactly at:
+    //   x* = [1, 2]
+    //
+    // because all residuals become zero:
+    //
+    //   F([1,2]) = [0,0,0].
+
+    LSProblem p;
+    p.x0 = (VectorXd(2) << -2.0, 5.0).finished();
+
+    p.residual_func = [](const VectorXd& x) -> Eigen::VectorXd {
+        VectorXd r(3);
+        r[0] = x[0] - 1.0;
+        r[1] = x[1] - 2.0;
+        r[2] = x[0] + x[1] - 3.0;
+        return r;
+    };
+
+    p.gradient_residual_func = [](const VectorXd&) -> Eigen::MatrixXd {
+        // Transposed gradient Jᵀ (n x m) of the residual vector F(x):
+        //
+        // Jᵀ =
+        // [ 1 0 1 ]
+        // [ 0 1 1 ]
+
+        MatrixXd JT(2, 3);
+        JT << 1.0, 0.0, 1.0,
+              0.0, 1.0, 1.0;
+        return JT;
+    };
+
+    auto o = nlp_opts(DirectionMethod::LevenbergMarquardt, 100); // globalization method is LineSearch by default in nlp_opts
+    o.gradient_tolerance = 1e-14; // |g^T p| is quadratic in the error and the damped step is slightly short, a tighter tolerance is needed to match Gauss-Newton accuracy
+    UnconstrainedSolver s(o, p);
+    Result r;
+    REQUIRE_NOTHROW(r = s.solve());
+
+    VectorXd expected(2);
+    expected << 1.0, 2.0;
+    REQUIRE(r.x.isApprox(expected, 1e-6));
+    REQUIRE(r.summary.final_cost < 1e-12);
+    REQUIRE(r.summary.final_gradient_norm < 1e-6);
+    REQUIRE(r.summary.converged);
+
+    //Unconstrained so no lamba and mhu should return
+    REQUIRE(r.lambda.size() == 0);
+    REQUIRE(r.mhu.size() == 0);
+}
+
+TEST_CASE("Levenberg-Marquardt without line search converges on an overdetermined nonlinear least-squares problem (m != n)",
+          "[solver][levenberg_marquardt][regression]")
+{
+    // Solve min 0.5 * ||F(x)||^2
+    //
+    // Residual:
+    //
+    //   F(x) =
+    //   [ x0 - 1        ]
+    //   [ x1 - 2        ]
+    //   [ x0 + x1 - 3   ]
+    //
+    // There are m = 3 residuals and n = 2 variables.
+    //
+    // The minimum is exactly at:
+    //   x* = [1, 2]
+    //
+    // because all residuals become zero:
+    //
+    //   F([1,2]) = [0,0,0].
+
+    LSProblem p;
+    p.x0 = (VectorXd(2) << -2.0, 5.0).finished();
+
+    p.residual_func = [](const VectorXd& x) -> Eigen::VectorXd {
+        VectorXd r(3);
+        r[0] = x[0] - 1.0;
+        r[1] = x[1] - 2.0;
+        r[2] = x[0] + x[1] - 3.0;
+        return r;
+    };
+
+    p.gradient_residual_func = [](const VectorXd&) -> Eigen::MatrixXd {
+        // Transposed gradient Jᵀ (n x m) of the residual vector F(x):
+        //
+        // Jᵀ =
+        // [ 1 0 1 ]
+        // [ 0 1 1 ]
+
+        MatrixXd JT(2, 3);
+        JT << 1.0, 0.0, 1.0,
+              0.0, 1.0, 1.0;
+        return JT;
+    };
+
+    auto o = nlp_opts(DirectionMethod::LevenbergMarquardt, 100);
+    o.globalization_method = GlobalizationMethod::None; // the gain ratio alone accepts/rejects the step, no line search
+    o.gradient_tolerance = 1e-14; // |g^T p| is quadratic in the error and the damped step is slightly short, a tighter tolerance is needed to match Gauss-Newton accuracy
+    UnconstrainedSolver s(o, p);
+    Result r;
+    REQUIRE_NOTHROW(r = s.solve());
+
+    VectorXd expected(2);
+    expected << 1.0, 2.0;
+    REQUIRE(r.x.isApprox(expected, 1e-6));
+    REQUIRE(r.summary.final_cost < 1e-12);
+    REQUIRE(r.summary.final_gradient_norm < 1e-6);
+    REQUIRE(r.summary.converged);
+
+    //Unconstrained so no lamba and mhu should return
+    REQUIRE(r.lambda.size() == 0);
+    REQUIRE(r.mhu.size() == 0);
+}
+
+TEST_CASE("UnconstrainedSolver rejects an LSProblem with a direction method that is not Gauss-Newton or Levenberg-Marquardt", "[guards]")
+{
+    LSProblem p;
+    p.x0 = (VectorXd(2) << -2.0, 5.0).finished();
+
+    p.residual_func = [](const VectorXd& x) -> Eigen::VectorXd {
+        VectorXd r(3);
+        r[0] = x[0] - 1.0;
+        r[1] = x[1] - 2.0;
+        r[2] = x[0] + x[1] - 3.0;
+        return r;
+    };
+
+    p.gradient_residual_func = [](const VectorXd&) -> Eigen::MatrixXd {
+        MatrixXd JT(2, 3);
+        JT << 1.0, 0.0, 1.0,
+              0.0, 1.0, 1.0;
+        return JT;
+    };
+
+    SECTION("GradientDescent") {
+        auto o = nlp_opts(DirectionMethod::GradientDescent);
+        REQUIRE_THROWS_AS(UnconstrainedSolver(o, p), std::invalid_argument);
+    }
+    SECTION("BFGS") {
+        auto o = nlp_opts(DirectionMethod::BFGS);
+        REQUIRE_THROWS_AS(UnconstrainedSolver(o, p), std::invalid_argument);
+    }
+    SECTION("ExactNewton") {
+        auto o = nlp_opts(DirectionMethod::ExactNewton);
+        REQUIRE_THROWS_AS(UnconstrainedSolver(o, p), std::invalid_argument);
+    }
+    SECTION("GaussNewton is accepted") {
+        auto o = nlp_opts(DirectionMethod::GaussNewton);
+        REQUIRE_NOTHROW(UnconstrainedSolver(o, p));
+    }
+    SECTION("LevenbergMarquardt is accepted") {
+        auto o = nlp_opts(DirectionMethod::LevenbergMarquardt);
+        REQUIRE_NOTHROW(UnconstrainedSolver(o, p));
+    }
 }
 
 // =============================================================================
@@ -1270,6 +1563,38 @@ TEST_CASE("ConstrainedSolver rejects a constraint supplied without its Jacobian"
             return VectorXd::Constant(1, x[0]); };
         auto o = con_opts();
         REQUIRE_THROWS_AS(ConstrainedSolver(o, p), std::invalid_argument);
+    }
+}
+
+TEST_CASE("ConstrainedSolver rejects a direction method not supported for the problem type", "[guards]")
+{
+    SECTION("NLPProblem supports only BFGS") {
+        NLPProblem p;
+        p.x0 = VectorXd::Zero(2);
+        p.cost_func     = [](const VectorXd& x) -> double { return x.squaredNorm(); };
+        p.gradient_func = [](const VectorXd& x) -> VectorXd { return (2*x).eval(); };
+
+        auto o = con_opts();
+        o.direction_method = DirectionMethod::GradientDescent;
+        REQUIRE_THROWS_AS(ConstrainedSolver(o, p), std::invalid_argument);
+        o.direction_method = DirectionMethod::ExactNewton;
+        REQUIRE_THROWS_AS(ConstrainedSolver(o, p), std::invalid_argument);
+        o.direction_method = DirectionMethod::BFGS;
+        REQUIRE_NOTHROW(ConstrainedSolver(o, p));
+    }
+    SECTION("LSProblem supports only GaussNewton") {
+        LSProblem p;
+        p.x0 = VectorXd::Zero(2);
+        p.residual_func = [](const VectorXd& x) -> VectorXd { return x; };
+        p.gradient_residual_func = [](const VectorXd&) -> MatrixXd { return MatrixXd::Identity(2, 2); };
+
+        auto o = con_opts();
+        o.direction_method = DirectionMethod::BFGS;
+        REQUIRE_THROWS_AS(ConstrainedSolver(o, p), std::invalid_argument);
+        o.direction_method = DirectionMethod::LevenbergMarquardt;
+        REQUIRE_THROWS_AS(ConstrainedSolver(o, p), std::invalid_argument);
+        o.direction_method = DirectionMethod::GaussNewton;
+        REQUIRE_NOTHROW(ConstrainedSolver(o, p));
     }
 }
 

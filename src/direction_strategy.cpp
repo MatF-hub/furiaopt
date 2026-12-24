@@ -21,17 +21,17 @@ Eigen::VectorXd ExactHessianDirection::getDirection(const Eigen::VectorXd& gradi
 
 Eigen::VectorXd GaussNewtonDirection::getDirection(const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i)
 {
-        Eigen::MatrixXd approximate_hessian = hessian_approximation_.getApproximateHessian(x_i);
-        //Try LLT decomposition first, requires positive definite Hessian
-        llt_.compute(approximate_hessian);
-        if (llt_.info() == Eigen::Success) {
-            return llt_.solve(-gradient); // Notice that gradient == 2 * gradient_residual_vector * residual_vector
-        }
-        //If LLT fails, try LDLT decomposition, can handle both positive and negative semi definite Hessian
-        ldlt_.compute(approximate_hessian);
-        if (ldlt_.info() == Eigen::Success) {
-            return ldlt_.solve(-gradient); // Notice that gradient == 2 * gradient_residual_vector * residual_vector
-        }
+    Eigen::MatrixXd approximate_hessian = hessian_approximation_.getApproximateHessian(x_i);
+    //Try LLT decomposition first, requires positive definite Hessian
+    llt_.compute(approximate_hessian);
+    if (llt_.info() == Eigen::Success) {
+        return llt_.solve(-gradient); // Notice that gradient == 2 * gradient_residual_vector * residual_vector
+    }
+    //If LLT fails, try LDLT decomposition, can handle both positive and negative semi definite Hessian
+    ldlt_.compute(approximate_hessian);
+    if (ldlt_.info() == Eigen::Success) {
+        return ldlt_.solve(-gradient); // Notice that gradient == 2 * gradient_residual_vector * residual_vector
+    }
     
     //If both decompositions fail, fallback to gradient descent direction
     return - gradient; // Notice that gradient == 2 * gradient_residual_vector * residual_vector
@@ -121,6 +121,66 @@ Eigen::MatrixXd BFGSHessianApproximation::getApproximateHessian(const Eigen::Vec
     x_k_ = x_k_plus_1;
     g_k_ = g_k_plus_1;
     return H_k_;
+};
+
+Eigen::MatrixXd LevenbergMarquardtHessianApproximation::getApproximateHessian(const Eigen::VectorXd& x_i)
+{
+    gradient_residual_vector_ = problem_.get().gradient_residual_func.value()(x_i);
+
+    Eigen::MatrixXd JtJ = gradient_residual_vector_ * gradient_residual_vector_.transpose(); // n×n
+    // Marquardt scaling: damp each coordinate with lambda * diag(JtJ), floored to avoid a singular system when a column of J is zero
+    Eigen::VectorXd D = JtJ.diagonal().cwiseMax(d_min_);
+    Eigen::MatrixXd approximate_hessian =  2 * JtJ;
+    approximate_hessian.diagonal() += 2 * lambda_ * D;
+    return approximate_hessian;
+};
+
+bool LevenbergMarquardtHessianApproximation::updateDamping(double rho)
+{
+    // Nielsen's damping update:  Madsen, Kaj, Hans Bruun Nielsen, and Ole Tingleff. "Methods for non-linear least squares problems." (2004).
+    if (rho > 0.0) {
+        // Cost decreased: accept the step and adapt lambda smoothly to rho.
+        // rho close to 1 -> factor ~ 1/3, lambda decreases (more Gauss-Newton)
+        // rho = 0.5      -> factor = 1,   lambda unchanged
+        // rho close to 0 -> factor up to 2, lambda increases (more gradient descent) even if the step is accepted
+        const double t = 2.0 * rho - 1.0;
+        lambda_ *= std::max(1.0 / 3.0, 1.0 - t * t * t);
+        nu_ = 2.0; // Reset the growth factor after an accepted step
+        return true;
+    }
+    // Cost did not decrease (rho <= 0): reject the step and increase lambda, growing it faster (nu doubles) at each consecutive rejection.
+    lambda_ = std::min(lambda_ * nu_, lambda_max_);
+    nu_ *= 2.0; // Step rejected: increase the growth factor
+    return false;
+};
+
+Eigen::VectorXd LevenbergMarquardtDirection::getDirection(const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i)
+{
+    Eigen::MatrixXd approximate_hessian = hessian_approximation_.getApproximateHessian(x_i);
+    //Try LLT decomposition first, requires positive definite Hessian
+    llt_.compute(approximate_hessian);
+    if (llt_.info() == Eigen::Success) {
+        return llt_.solve(-gradient); // Notice that gradient == 2 * gradient_residual_vector * residual_vector
+    }
+    //If LLT fails, try LDLT decomposition, can handle both positive and negative semi definite Hessian
+    ldlt_.compute(approximate_hessian);
+    if (ldlt_.info() == Eigen::Success) {
+        return ldlt_.solve(-gradient); // Notice that gradient == 2 * gradient_residual_vector * residual_vector
+    }
+    
+    //If both decompositions fail, fallback to gradient descent direction
+    return - gradient; // Notice that gradient == 2 * gradient_residual_vector * residual_vector
+};
+
+bool LevenbergMarquardtDirection::reportStep(double f_old, double f_new, const Eigen::VectorXd& gradient, const Eigen::VectorXd& step)
+{
+    // Reference:: Madsen, Kaj, Hans Bruun Nielsen, and Ole Tingleff. "Methods for non-linear least squares problems." (2004).
+    // 2nd order taylor expansion of cost update step: cost(x+step) = cost(x) + g^T*step + 0.5*step^T*(2*J^T*J)*step
+    // Predicted reduction is cost(x) - cost(x+step) = - g^T*step - 0.5*step^T*(2*J^T*J)*step  = - g^T*step - ||J^T*step||^2 
+    // Actual reduction is f_old - f_new_after_step -> gain ratio = actual reduction / predicted reduction -> how well the Gauss-Newton model matched the real cost
+    const double predicted_reduction = - gradient.dot(step) - (hessian_approximation_.gradientResidualVector().transpose() * step).squaredNorm();
+    const double rho = predicted_reduction > 0.0 ? (f_old - f_new) / predicted_reduction : -1.0; // gain ratio
+    return hessian_approximation_.updateDamping(rho);
 };
 
 }

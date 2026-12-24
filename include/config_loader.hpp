@@ -34,6 +34,12 @@ inline DirectionMethod parse_direction_method(
     if (s == "ExactNewton")
         return DirectionMethod::ExactNewton;
 
+    if (s == "GaussNewton")
+        return DirectionMethod::GaussNewton;
+
+    if (s == "LevenbergMarquardt")
+        return DirectionMethod::LevenbergMarquardt;
+
     throw std::runtime_error(
         "Unknown direction_method: " + s);
 }
@@ -41,6 +47,9 @@ inline DirectionMethod parse_direction_method(
 inline GlobalizationMethod parse_globalization_method(
     const std::string& s)
 {
+    if (s == "None")
+        return GlobalizationMethod::None;
+
     if (s == "LineSearch")
         return GlobalizationMethod::LineSearch;
 

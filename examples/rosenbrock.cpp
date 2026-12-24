@@ -114,6 +114,7 @@ int main(int argc, char** argv)
     ls_problem.gradient_residual_func = [params](const Eigen::VectorXd& x) { return rosenbrock_residual_gradient(params, x); };
 
     furiaopt::UnconstrainedSolverOptions gn_opts = options;
+    gn_opts.direction_method = furiaopt::DirectionMethod::GaussNewton;
     gn_opts.logger->info("=== METHOD GaussNewton ===");
 
     furiaopt::UnconstrainedSolver gn_solver(gn_opts, ls_problem);
@@ -123,5 +124,17 @@ int main(int argc, char** argv)
     gn_opts.logger->info("METHOD GaussNewton elapsed_ms={:.4f}", gn_elapsed_ms);
 
     report("GaussNewton", gn_result, gn_elapsed_ms);
+
+    furiaopt::UnconstrainedSolverOptions lm_opts = options;
+    lm_opts.direction_method = furiaopt::DirectionMethod::LevenbergMarquardt;
+    lm_opts.logger->info("=== METHOD LevenbergMarquardt ===");
+
+    furiaopt::UnconstrainedSolver lm_solver(lm_opts, ls_problem);
+    auto t1 = std::chrono::steady_clock::now();
+    furiaopt::Result lm_result = lm_solver.solve();
+    double lm_elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    lm_opts.logger->info("METHOD LevenbergMarquardt elapsed_ms={:.4f}", lm_elapsed_ms);
+
+    report("LevenbergMarquardt", lm_result, lm_elapsed_ms);
     return 0;
 }

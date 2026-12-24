@@ -16,6 +16,9 @@ private:
     GradientFunc gradient_func_;
     std::function<Eigen::VectorXd(const Eigen::VectorXd&, const Eigen::VectorXd&)> get_direction_func_;
 
+    // Levenberg-Marquardt needs a feed-back on the step quality (as a line-search) to adapt the damping parameter.
+    std::function<bool(double, double, const Eigen::VectorXd&, const Eigen::VectorXd&)> report_step_func_;
+
     Eigen::VectorXd x0_;
 
     std::reference_wrapper<const UnconstrainedSolverOptions> options_;

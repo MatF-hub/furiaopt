@@ -16,6 +16,7 @@ UnconstrainedSolver::UnconstrainedSolver(const UnconstrainedSolverOptions& optio
 
     cost_func_ = [&problem](const Eigen::VectorXd& x) -> double { return problem.cost_func(x); };
     gradient_func_ = [&problem](const Eigen::VectorXd& x) -> Eigen::VectorXd { return compute_gradient(problem, x); };
+    report_step_func_ = [](double, double, const Eigen::VectorXd&, const Eigen::VectorXd&) { return true; }; // Initialized as a do-nothing for Gauss-Newton
 
     // Initialize the direction strategy based on the selected method
     switch (options_.get().direction_method) {
@@ -67,11 +68,35 @@ UnconstrainedSolver::UnconstrainedSolver(const UnconstrainedSolverOptions& optio
         }
     };
 
-    // Initialize the direction strategy for least squares problems, which is always Gauss-Newton
-    auto strategy = GaussNewtonDirection(problem);
-    get_direction_func_ = [strategy](const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i) mutable {
-        return strategy.getDirection(gradient, x_i);
-    };
+    // Initialized as a do-nothing for Gauss-Newton
+    report_step_func_ = [](double, double, const Eigen::VectorXd&, const Eigen::VectorXd&) { return true; };
+
+    // Initialize the direction strategy for least squares problems
+    switch (options_.get().direction_method) {
+        case DirectionMethod::GaussNewton:
+        {
+            auto strategy = std::make_shared<GaussNewtonDirection>(problem);
+            get_direction_func_ = [strategy](const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i) {
+                return strategy->getDirection(gradient, x_i);
+            };
+            break;
+        }
+        case DirectionMethod::LevenbergMarquardt:
+        {
+            // shared_ptr: direction and feedback hook must act on the same lambda
+            auto strategy = std::make_shared<LevenbergMarquardtDirection>(problem);
+            get_direction_func_ = [strategy](const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i) {
+                return strategy->getDirection(gradient, x_i);
+            };
+            report_step_func_ = [strategy](double f_old, double f_new, const Eigen::VectorXd& g,
+                                           const Eigen::VectorXd& step) {
+                return strategy->reportStep(f_old, f_new, g, step);
+            };
+            break;
+        }
+        default:
+            throw std::invalid_argument("Unsupported direction method for LSProblem: use GaussNewton or LevenbergMarquardt");
+    }
 };
 
 Result UnconstrainedSolver::solve(){
@@ -121,9 +146,16 @@ Result UnconstrainedSolver::solve(){
         auto step_length = compute_step_length(options_.get().globalization_method, cost_func_, directional_derivative, x_i, direction);
 
         Eigen::VectorXd x_new = x_i + step_length * direction;
+        const double f_new = cost_func_(x_new);
+        
+        if (!report_step_func_(f_i, f_new, g_i, step_length * direction)) {
+            // Rejected step (LM only): lambda has been increased, stay at x_i and retry.
+            iter++;
+            continue;
+        }
 
         Dx_i = (x_new - x_i).norm()/std::max(x_i.norm(), 1e-16);
-        Df_i = std::abs(cost_func_(x_new) - f_i)/std::max(std::abs(f_i), 1e-16);
+        Df_i = std::abs(f_new - f_i)/std::max(std::abs(f_i), 1e-16);
 
         x_i = x_new;
         iter++;

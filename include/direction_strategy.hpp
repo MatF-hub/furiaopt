@@ -99,4 +99,42 @@ public:
     Eigen::VectorXd getDirection(const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i);
 };
 
+// Levenberg-Marquardt with Marquardt scaling (diag(JtJ)) and Nielsen's damping update.
+// Model Hessian: B = 2 * (JtJ + lambda * D), D = diag(max(diag(JtJ), d_min)),  cost f = ||r||^2.
+class LevenbergMarquardtHessianApproximation {
+    std::reference_wrapper<const LSProblem> problem_;
+    double lambda_ = 1e-3; // Damping parameter
+    double nu_ = 2.0;      // Nielsen growth factor, reset to 2 after every accepted step
+    Eigen::MatrixXd gradient_residual_vector_; // J^T (n×m) at the point of the last getApproximateHessian call, needed for the predicted reduction
+    static constexpr double lambda_max_ = 1e16; // Clamp to avoid overflow to inf/NaN;
+    static constexpr double d_min_ = 1e-12; // Lower bound on the scaling, avoids a singular system when a column of J is zero
+
+public:
+    LevenbergMarquardtHessianApproximation(const LSProblem& problem) : problem_(std::cref(problem)){};
+
+    Eigen::MatrixXd getApproximateHessian(const Eigen::VectorXd& x_i);
+
+    // Nielsen update from the gain ratio rho = actual reduction / predicted reduction.
+    // Returns true if the step is accepted (rho > 0).
+    bool updateDamping(double rho);
+
+    double lambda() const { return lambda_; }
+    const Eigen::MatrixXd& gradientResidualVector() const { return gradient_residual_vector_; }
+};
+
+class LevenbergMarquardtDirection {
+    LevenbergMarquardtHessianApproximation hessian_approximation_;
+    Eigen::LLT<Eigen::MatrixXd> llt_;
+    Eigen::LDLT<Eigen::MatrixXd> ldlt_;
+public:
+    LevenbergMarquardtDirection(const LSProblem& problem): hessian_approximation_(problem) {};
+
+    Eigen::VectorXd getDirection(const Eigen::VectorXd& gradient, const Eigen::VectorXd& x_i);
+
+    // Called by the solver after the line search: computes the gain ratio rho of the step
+    // actually taken (step = step_length * direction) (Madsen, Nielsen, Tingleff, "Methods for non-linear least squares problems", 2nd ed.),
+    // updates lambda through updateDamping(rho), and returns whether the step must be accepted.
+    bool reportStep(double f_old, double f_new, const Eigen::VectorXd& gradient, const Eigen::VectorXd& step);
+};
+
 }

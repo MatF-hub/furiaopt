@@ -352,6 +352,7 @@ int main(int argc, char** argv) {
             return g;
         };
 
+        options.direction_method = furiaopt::DirectionMethod::GaussNewton; // LSProblem in the SQP solver requires GaussNewton
         furiaopt::ConstrainedSolver solver(options, problem);
         auto t0 = std::chrono::steady_clock::now();
         furiaopt::Result result = solver.solve();

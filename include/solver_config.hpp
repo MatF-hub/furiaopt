@@ -12,10 +12,13 @@ namespace furiaopt
 enum class DirectionMethod {
     GradientDescent,
     BFGS,
-    ExactNewton
+    ExactNewton,
+    GaussNewton,
+    LevenbergMarquardt
 };
 
 enum class GlobalizationMethod {
+    None,       // Always take the full step (alpha = 1)
     LineSearch,
     TrustRegion
 };

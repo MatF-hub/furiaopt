@@ -50,6 +50,11 @@ inline double compute_step_length(const GlobalizationMethod& globalization_metho
         // fallback if line search fails
         return alpha;
     }
+    else if (globalization_method == GlobalizationMethod::None)
+    {
+        // No globalization: always take the full step
+        return 1.0;
+    }
     else if (globalization_method == GlobalizationMethod::TrustRegion)
     {
         // Prototype placeholder

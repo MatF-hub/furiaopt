@@ -14,7 +14,7 @@ FuriaOpt is a C++ optimization library designed to solve NLP, LS, QP, and LP pro
 </div>
 
 ## Features
-*   **Solvers:** NLP (Gradient Descent, BFGS, Exact Newton), LS (Gauss-Newton), QP/LP (primal log-barrier interior-point method), and SQP for nonlinearly-constrained NLP/LS.
+*   **Solvers:** NLP (Gradient Descent, BFGS, Exact Newton), LS (Gauss-Newton, Levenberg-Marquardt), QP/LP (primal log-barrier interior-point method), and SQP for nonlinearly-constrained NLP(BFGS) or LS(Gauss-Newton).
 *   **Constraints:** Supports both linear and non-linear constraints.
 *   **Testing:** Includes a comprehensive suite of unit tests.
 *   **Examples:** Demonstrations on how to integrate and use the solvers.
@@ -38,6 +38,7 @@ The fundamental concepts, algorithms, and implementation strategy originate from
 
 ## Background
 - Constrained Numerical Optimization for Estimation and Control (CNOEC), Lorenzo Fagiano, Politecnico di Milano.
+- Madsen, Kaj, Hans Bruun Nielsen, and Ole Tingleff. "Methods for non-linear least squares problems." (2004).
 
 ## Examples
 
@@ -52,7 +53,7 @@ For mathematical derivation of the optimization problem refer to [delta robot op
 </div>
 
 ### 2. Unconstrained Non-Linear Problem
-The chosen example for Unconstrained NLP problem solving is the classic Rosenbrock problem, comparing Gradient Descent, BFGS, Exact Newton and Gauss-Newton all from the same random starting point:
+The chosen example for Unconstrained NLP problem solving is the classic Rosenbrock problem, comparing Gradient Descent, BFGS, Exact Newton, Gauss-Newton and Levenberg-Marquardt all from the same random starting point:
 
 $$f(x_0, x_1) = (a - x_0)^2 + b(x_1 - x_0^2)^2, \quad a = 1,\ b = 100$$
 
